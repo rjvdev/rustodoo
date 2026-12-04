@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Same client, same calls, two servers: Odoo 16 and rustodoo, through Odoo's external JSON-RPC API.
 
-Usage: bench.py NAME URL DB [N]   (login admin / admin, as on a local dev database)
+Usage: BENCH_PASSWORD=... bench.py NAME URL DB [N]   (login admin; password defaults to admin, as on a local dev database)
 Creates N res.partner records, measures, then deletes them. Standard library only.
 """
 import json
+import os
 import statistics
 import sys
 import time
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 name, url, db = sys.argv[1:4]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 2000
-PW = "admin"
+PW = os.environ.get("BENCH_PASSWORD", "admin")
 
 
 def rpc(service, method, *args):

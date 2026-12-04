@@ -27,8 +27,11 @@ fn main() {
         db: env_or("RUSTODOO_DB", "host=127.0.0.1 port=5442 user=postgres dbname=rustodoo"),
         port: env_or("RUSTODOO_PORT", "8069").parse().expect("RUSTODOO_PORT"),
         workers: env_or("RUSTODOO_WORKERS", &cpus.to_string()).parse().expect("RUSTODOO_WORKERS"),
-        // Same default as an Odoo dev database; set RUSTODOO_ADMIN_PASSWORD for anything else.
-        admin_password: env_or("RUSTODOO_ADMIN_PASSWORD", "admin"),
+        // No default password: a missing setting must not silently open the database.
+        admin_password: env::var("RUSTODOO_ADMIN_PASSWORD").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| {
+            eprintln!("RUSTODOO_ADMIN_PASSWORD is not set");
+            std::process::exit(1)
+        }),
     });
     let reg = Arc::new(Registry::build(&addons::all()).unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -63,6 +66,7 @@ fn handle(mut req: tiny_http::Request, reg: &Registry, cfg: &Config, db: &mut Cl
     let url = req.url().to_string();
     let (status, body) = match (req.method(), url.as_str()) {
         (Get, "/web/health") => (200, json!({"status": "pass"})),
+        (Post, "/jsonrpc") if !trusted_request(&req, cfg.port) => (403, json!({"error": "forbidden: JSON only, from localhost"})),
         (Post, "/jsonrpc") => {
             let mut raw = String::new();
             let _ = req.as_reader().read_to_string(&mut raw);
@@ -85,10 +89,29 @@ fn handle(mut req: tiny_http::Request, reg: &Registry, cfg: &Config, db: &mut Cl
     let _ = req.respond(tiny_http::Response::from_string(body.to_string()).with_status_code(status).with_header(header));
 }
 
+fn header<'a>(req: &'a tiny_http::Request, name: &'static str) -> Option<&'a str> {
+    req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
+}
+
+/// Blocks browser-driven attacks: a cross-site form or fetch cannot send `application/json`
+/// without a CORS preflight (never answered here), and the Host/Origin checks stop DNS rebinding.
+fn trusted_request(req: &tiny_http::Request, port: u16) -> bool {
+    let local = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    let json = header(req, "Content-Type").is_some_and(|c| c.to_ascii_lowercase().starts_with("application/json"));
+    let host = header(req, "Host").is_some_and(|h| local.iter().any(|l| l == h));
+    let origin = header(req, "Origin").map_or(true, |o| local.iter().any(|l| o == format!("http://{l}")));
+    json && host && origin
+}
+
+/// Constant-time comparison, so response timing does not reveal the password.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 fn rpc(p: &Value, reg: &Registry, cfg: &Config, db: &mut Client) -> Result<Value, OrmError> {
     let args = p["args"].as_array().cloned().unwrap_or_default();
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
-    let authenticated = |uid: Value, pw: Value| uid == json!(2) && pw.as_str() == Some(cfg.admin_password.as_str());
+    let authenticated = |uid: Value, pw: Value| uid == json!(2) && pw.as_str().is_some_and(|p| same_secret(p, &cfg.admin_password));
     match (p["service"].as_str().unwrap_or(""), p["method"].as_str().unwrap_or("")) {
         ("common", "version") => Ok(json!({
             "server_version": "16.0-rustodoo", "server_version_info": [16, 0, 0, "final", 0, ""],

@@ -1,0 +1,17 @@
+[package]
+name = "rustodoo"
+version = "0.1.0"
+edition = "2021"
+description = "Experiment: the core of Odoo 16 (ORM, modules, domains, JSON-RPC external API) rewritten in Rust"
+license = "MIT"
+repository = "https://github.com/rjvdev/rustodoo"
+
+[dependencies]
+postgres = "0.19"
+serde_json = { version = "1", features = ["preserve_order"] }
+tiny_http = "0.12"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
